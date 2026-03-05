@@ -1,0 +1,103 @@
+---
+description: Padrões de bot WhatsApp baseado em menus, com sessão em memória e menus dinâmicos vindos do banco.
+globs: src/**/*.ts
+alwaysApply: true
+---
+
+## Arquitetura geral
+
+- **Contexto**: Este projeto é um bot de atendimento WhatsApp (via `whatsapp-web.js`) onde o usuário navega entre menus usando mensagens de texto.
+- **Objetivo do padrão**: Manter todos os fluxos de atendimento baseados em:
+  - Menus configuráveis armazenados em banco de dados.
+  - Sessão de navegação em memória por usuário, com expiração automática.
+  - Um ponto único de orquestração de mensagens no handler principal de `message`.
+
+## Menus e repositório de dados
+
+- **Origem dos menus**:
+  - Nunca codificar textos de menu diretamente no `server.ts` além de mensagens muito genéricas.
+  - Toda estrutura de menus (códigos, nomes, textos, ações) deve vir de um repositório (`MenuRepository`) que lê/escreve no banco de dados.
+- **Modelo conceitual**:
+  - Cada item de menu deve conter, no mínimo:
+    - `id`: identificador único.
+    - `parentId`: `null` para itens do menu raiz; o `id` do menu pai para submenus.
+    - `code`: código que o usuário digita (ex.: `"1"`, `"2"`, `"0"`).
+    - `title`: rótulo curto exibido na lista de opções.
+    - `message`: texto enviado quando o usuário entra nesse menu ou seleciona a opção.
+    - `actionType`: `"SUBMENU"`, `"MESSAGE"` ou `"ATTENDANT"`.
+    - `active`: flag booleana para ativar/desativar opções sem apagar do banco.
+- **Interface de repositório**:
+  - Preferir uma interface clara e desacoplada da tecnologia de banco, por exemplo:
+    - `getRootMenuOptions()`: retorna opções do menu raiz.
+    - `getChildren(parentId: string)`: retorna submenus de um menu.
+    - `findByParentAndCode(parentId: string | null, code: string)`: resolve a opção digitada pelo usuário.
+  - Implementações específicas de banco (Prisma, Mongoose, TypeORM, etc.) devem ficar em arquivos separados de `server.ts`.
+
+## Sessão em memória e expiração
+
+- **Armazenamento em memória**:
+  - Manter um `SessionStore` em memória (ex.: `Map<string, SessionState>`) para controlar o estado de navegação por usuário.
+  - A chave deve ser o identificador de chat/usuário (`msg.from`).
+  - O estado mínimo deve conter:
+    - `userId`: identificador do usuário.
+    - `currentMenuId`: menu atual ou `null` quando o usuário está no menu raiz.
+    - `lastActivityAt`: timestamp (`number`) da última interação.
+- **Expiração de sessão**:
+  - Sempre que chegar uma nova mensagem, atualizar `lastActivityAt`.
+  - Se a diferença entre `Date.now()` e `lastActivityAt` for maior que 1 hora:
+    - Considerar a sessão expirada.
+    - Resetar o estado (`currentMenuId = null`) para recomeçar no menu raiz.
+  - Opcionalmente, usar um `setInterval` para varrer o `SessionStore` e remover sessões antigas, evitando crescimento indefinido.
+
+## Fluxo de mensagem e navegação de menus
+
+- **Escopo de mensagens**:
+  - O handler principal (`client.on("message", ...)`) deve:
+    - Ignorar mensagens de grupos e chats que não sejam conversas privadas.
+    - Ser responsável apenas por orquestrar fluxo (entrada → sessão → menu → ação), usando serviços externos para regras complexas.
+- **Entrada inicial / saudação**:
+  - Mensagens como `"menu"`, `"oi"`, `"olá"`, `"ola"`, `"bom dia"`, `"boa tarde"`, `"boa noite"` devem sempre:
+    - Resetar ou inicializar a sessão do usuário.
+    - Carregar as opções do menu raiz via `MenuRepository`.
+    - Enviar um texto padrão de boas-vindas seguido da lista de opções do menu raiz (usando `code` e `title` vindos do banco).
+- **Escolha de opção**:
+  - Para mensagens subsequentes, tratar o texto do usuário como código de opção (ex.: `"1"`, `"2"`).
+  - Usar `findByParentAndCode(session.currentMenuId, code)` para encontrar o item de menu correspondente.
+  - Em caso de opção inválida:
+    - Não alterar o estado.
+    - Enviar mensagem amigável explicando que a opção é inválida e repetir o menu atual.
+- **Tipos de ação (`actionType`)**:
+  - `"SUBMENU"`:
+    - Atualizar `currentMenuId` com o `id` do item escolhido.
+    - Carregar as opções filhas (`getChildren(id)`).
+    - Enviar `message` do menu atual + lista de opções filhas.
+  - `"MESSAGE"`:
+    - Enviar apenas `message` associado ao item, sem alterar para um novo conjunto de opções (a não ser que o negócio exija).
+  - `"ATTENDANT"`:
+    - Acionar o fluxo de atendimento humano (ver seção abaixo).
+
+## Chamada de atendente humano
+
+- **Configuração via variável de ambiente**:
+  - O ID do grupo de atendentes deve ser definido em uma variável de ambiente, por exemplo: `ATTENDANT_GROUP_ID`.
+  - Nunca deixar esse valor hard-coded em `server.ts`.
+- **Fluxo padrão ao selecionar opção de atendente**:
+  - Verificar se `ATTENDANT_GROUP_ID` está configurado; se não estiver:
+    - Registrar log de erro e avisar o usuário de que não foi possível chamar um atendente.
+  - Enviar uma mensagem para o grupo de atendentes contendo, no mínimo:
+    - Identificador do usuário (`msg.from`).
+    - Um breve resumo ou a última mensagem enviada.
+  - Confirmar ao usuário que um atendente foi acionado e que ele será atendido em breve.
+
+## Boas práticas de código
+
+- **Organização de arquivos**:
+  - Manter `server.ts` focado em configuração do cliente WhatsApp, conexão e orquestração de fluxos.
+  - Extrair lógica de negócios e acesso a dados para módulos separados (`menuRepository`, `sessionStore`, serviços de domínio).
+- **Estilo TypeScript**:
+  - Tipar interfaces de domínio (`MenuItem`, `SessionState`, etc.) em arquivos dedicados reaproveitáveis.
+  - Evitar `any`; preferir tipos explícitos e enums/string literal types para `actionType`.
+- **Mensagens ao usuário**:
+  - Centralizar textos de menu no repositório/banco, evitando duplicação de mensagens no código.
+  - Manter respostas claras e consistentes, sempre orientando o próximo passo ao usuário.
+
