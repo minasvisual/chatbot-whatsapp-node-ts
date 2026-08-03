@@ -20,7 +20,6 @@ export function initWhatsappClient(): wppweb.Client {
         '--disable-setuid-sandbox',
         '--disable-dev-shm-usage',
         '--disable-gpu',
-        '--single-process',
       ],
     },
   });
@@ -31,7 +30,10 @@ export function initWhatsappClient(): wppweb.Client {
     qrcodeTerminal.generate(qr, { small: true });
   });
 
+  let readyAt: number | null = null;
+
   client.on('ready', () => {
+    readyAt = Math.floor(Date.now() / 1000);
     console.log('✅ Tudo certo! WhatsApp conectado.');
   });
 
@@ -39,11 +41,19 @@ export function initWhatsappClient(): wppweb.Client {
     console.log('⚠️ Desconectado:', reason);
   });
 
-  client.on('message', async (msg) => {
-    await handleIncomingMessage(client, msg);
+  client.on('message', (msg) => {
+    // Ao conectar, o WhatsApp Web reenvia o histórico recente como eventos
+    // 'message'. Sem esse filtro, contatos antigos "recebem" o menu de novo.
+    if (readyAt !== null && msg.timestamp < readyAt) return;
+
+    void handleIncomingMessage(client, msg).catch((error) => {
+      console.error('❌ Erro ao processar mensagem:', error);
+    });
   });
 
-  client.initialize();
+  void client.initialize().catch((error) => {
+    console.error('❌ Falha ao inicializar o cliente WhatsApp:', error);
+  });
 
   return client;
 }

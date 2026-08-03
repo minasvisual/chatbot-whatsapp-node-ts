@@ -18,17 +18,19 @@ export async function handleIncomingMessage(
   client: wppweb.Client,
   msg: wppweb.Message,
 ): Promise<void> {
-  if (!msg.from || msg.from.endsWith('@g.us')) return;
-
-  const chat = await msg.getChat();
-  if (chat.isGroup) return;
+  if (!msg.from || msg.from.endsWith('@g.us') || msg.isStatus) return;
 
   const textoOriginal = msg.body ? msg.body.trim() : '';
   const texto = textoOriginal.toLowerCase();
 
   const typing = async () => {
     await delay(2000);
-    await chat.sendStateTyping();
+    try {
+      const chat = await msg.getChat();
+      await chat.sendStateTyping();
+    } catch (error) {
+      console.warn('⚠️ Não foi possível exibir indicador de digitação:', error);
+    }
     await delay(2000);
   };
 

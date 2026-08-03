@@ -34,6 +34,22 @@ describe('MessageController.handleIncomingMessage', () => {
       getChat: vi.fn().mockResolvedValue({ isGroup: false, sendStateTyping: vi.fn() }),
     }) as unknown as wppweb.Message;
 
+  it('deve ignorar atualizações de status sem chamar getChat', async () => {
+    const client = createClientMock();
+    const getChat = vi.fn();
+    const msg = {
+      from: 'status@broadcast',
+      isStatus: true,
+      body: 'qualquer coisa',
+      getChat,
+    } as unknown as wppweb.Message;
+
+    await handleIncomingMessage(client, msg);
+
+    expect(getChat).not.toHaveBeenCalled();
+    expect(client.sendMessage).not.toHaveBeenCalled();
+  });
+
   it('deve responder com menu raiz em mensagem de saudação', async () => {
     const client = createClientMock();
     const msg = createPrivateMessageMock('Oi');
@@ -95,6 +111,22 @@ describe('MessageController.handleIncomingMessage', () => {
     expect(text).toContain('Vila pinto');
     expect(text).toContain('Bouganville');
     expect(text).toContain('Ribeiro');
+  });
+
+  it('deve responder normalmente mesmo quando getChat falha (indicador de digitação)', async () => {
+    const client = createClientMock();
+    const msg = {
+      from: '5511999999999@c.us',
+      body: 'menu',
+      getChat: vi.fn().mockRejectedValue(new Error('r: r')),
+    } as unknown as wppweb.Message;
+
+    await handleIncomingMessage(client, msg);
+
+    expect(client.sendMessage).toHaveBeenCalledTimes(1);
+    const [to, text] = (client.sendMessage as any).mock.calls[0];
+    expect(to).toBe(msg.from);
+    expect(text).toContain('A Clínica Fisiocorpus agradece seu contato.');
   });
 });
 
